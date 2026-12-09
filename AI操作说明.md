@@ -134,3 +134,199 @@ adb shell am start -n com.dsh.manhua/.MainActivity
 - 检查历史攒够两次后，会显示更新频率估算：「日更」「约2天1章」「周更」等
 - 书架里某本书有新章节时：封面右上角红色贴纸「更新 3」，卡片带「+3 新章」，并且**自动排到书架最前面**
 - 排序规则：有更新的书永远在前，其余保持原有顺序
+
+## 八、小说功能（v2 新增）
+
+同一个 App 内置小说阅读器，和漫画共用书架页的顶部「漫画 / 小说」分段。
+
+### 书源（4 个内置）
+| 源 | 站点 | 搜索 | 备注 |
+|---|---|---|---|
+| 书趣阁 | www.xshuquge.info | 支持 | 目录一次取全（可上千章），正文一次到位 |
+| 笔趣阁 | www.bqg70.com | 部分时段 | 目录走 `index_N.html` 分页；正文是 `dck.ckm('base64')`，已解码 + 合并分页 |
+| 新笔趣阁 | www.xbiqug.cc | 支持 | 正文走 `qs_chapter_content.php` 的 base64 JSON 接口，自动翻页合并 |
+| 轻小说文库 | www.wenku8.net | 不支持 | 站内搜索被 Cloudflare 挡，只能用「导入链接」粘书页网址 |
+
+### 搜索
+- 小说书架搜索框输入书名 → 「搜索」；左侧按钮切源（全部源 / 单源）。
+- **全部源**：并发请求全部书源，谁先返回先显示，最后合并，最长等 22 秒。
+
+### 详情页
+- 封面 / 书名 / 作者 / `源 · 共 N 章` / 简介 / 「上次读到第 X 章」
+- 按钮：开始阅读（有进度则继续阅读）｜加入书架 / 移出书架｜全部章节
+- 最近章节：末尾 12 章直点
+
+### 阅读页
+- 连续滚动正文，顶部显示章节名，底部：上一章 / A- / A+ / 下一章
+- 字号可调，保存在 `conf.novelFont`
+- 进度自动写入 `data/novel-progress.json`，回详情页显示「上次读到第 X 章」，按钮变「继续阅读」
+
+### 章节排序（重要）
+- 所有源统一走 `Novels.order()`：按 URL 去重 → 解析「第X章」的中文或阿拉伯数字 → 升序
+- 无编号章节（楔子/序章/感言/番外）保留在其原位置之后，不会被甩到末尾
+- 专门解决了书趣阁目录「先 12 条最新章节倒序、再第一章正序」造成的错乱
+
+### 导入链接
+- 小说书架右上「导入链接」，粘贴书籍页网址，按域名判断源：
+  - `wenku8.net/book/NNN.htm` → 轻小说文库
+  - `bqg70.com/book/NNN/` → 笔趣阁
+  - `xbiqug.cc/book/NNN/` → 新笔趣阁
+  - `xshuquge.info/book/NNN/` → 书趣阁
+
+### 小说数据
+- 小说书架：`data/novels.json`
+- 阅读进度：`data/novel-progress.json`
+- 当前模式（漫画/小说）：`conf.shelfMode`
+
+## 九、平板横屏双页（v3）
+
+- 判定：屏幕横屏且宽度 ≥ 600dp（平板/手机横屏都满足）
+- **小说**：正文按长度二分，左右两栏并排，整体一起滚动
+- **漫画**：一次一屏显示左右两张，`FIT_CENTER` 完整显示不裁切
+  - 滑动（左右拖 >45dp）或点击屏幕左/右半边翻页
+  - 底部中间显示「当前页 / 总页数」
+- 转屏即时重绘：`onConfigurationChanged` 调 `pageRerender`，不用回书架
+- 竖屏仍为连续滚动列表，行为不变
+
+## 十、正文末尾翻章按钮
+
+- 小说阅读页：正文结束后跟一组「上一章 / 下一章」，首页/末章置灰
+- 漫画阅读页：列表底部 footer 同样一组（横屏翻页模式下用底部固定栏）
+
+## 十一、章节排序修正（v3，重要）
+
+- 旧实现按章号全局排序，对《诡秘之主》这种**分部重新编号**的书会把每部第 N 章聚在一起
+- 新实现只做「顺序修复」，不做全局排序：
+  1. 按 URL 去重，保持原顺序
+  2. 整体倒序（递减占比 > 3 倍递增）→ 整体反转
+  3. 开头连续递减块（书趣阁「最新 12 章倒序」）→ 反转后移到末尾，并去掉与正文重复的条目
+- 阅读进度改为三级定位：章节 URL → 章节名 → 索引，排序变化不再错位
+
+## 十二、离线/缓存通用化（v4）
+
+- 漫画与小说共用同一套入口，互不区分：
+  - 书架左上「清离线」：列表同时包含漫画章节与小说，首项「全部离线内容（漫画 + 小说）」
+  - 设置页「离线内容 · N 章 / X MB」：漫画 + 小说合计
+- **小说离线**：详情页「⬇ 离线」→ 全部 / 只下未下载 / 最近 100 章
+  - 存储：`data/offline-novel/<书 hash>/<章 hash>.txt`（首行章节名，空行后正文）
+  - 打开章节时优先读本地，缺失才联网
+  - 下载串行（单线程，3 次重试），书架顶栏「下载」显示进度，可停止
+
+## 十三、漫画大图查看（v4）
+
+- 竖屏列表点任意图片 → 全屏查看；横屏翻页模式长按进入
+- 支持：双指缩放、放大后单指拖动、左右滑动切换上一张/下一张、顶部「原始大小」复位
+- 全屏页顶部显示 `当前 / 总数`
+
+## 十四、小说排版（v4）
+
+- 阅读页底部「排版」按钮：
+  - 行距：紧凑 1.2 / 标准 1.6 / 宽松 2.0 / 很宽 2.4
+  - 左右边距：10 / 18 / 28 / 40 dp
+  - 上下边距：6 / 14 / 24 / 36 dp
+  - 「恢复默认」一键还原
+- 存储：`conf.novelLine`、`conf.novelPadH`、`conf.novelPadV`、`conf.novelFont`
+- 双栏（横屏）模式下同样生效
+
+## 十五、全屏沉浸阅读（v5）
+
+- **小说**：点正文任意位置 → 隐藏顶栏/底栏 + 系统状态栏（沉浸式）；再点恢复
+- **漫画竖屏**：点图片 → 同样切换；**长按图片** → 大图查看（缩放/滑动切图）
+- **漫画横屏翻页**：单击（不滑动）→ 切换栏；左右滑动 → 翻页；长按 → 大图
+- 切换页面时自动恢复系统栏（`showPage` 内 `setImmersive(false)`）
+
+## 十六、哔哩轻小说源（v5）
+
+- 源 id `lnv`，站点 `https://www.linovelib.com`
+- 书名/作者/封面/简介取 `og:novel:*` meta，正文取 `#TextContent`（旧版为 `#mlfy_main_text`）
+- 目录：`/novel/<id>/catalog`，翻页按 `a.next` 或 `catalog?page=N`
+- **站内搜索被验证码拦截**，该源只能通过「导入链接」添加（粘贴 `https://www.linovelib.com/novel/1234.html`）
+
+## 十七、其它轻小说源调研结论（v5）
+
+| 站点 | 状态 |
+|---|---|
+| linovelib 哔哩轻小说 | ✅ 详情/目录/正文可用，搜索需验证 |
+| book.sfacg.com SF轻小说 | ❌ 搜索 JS 渲染，无公开 API |
+| linovel.net 轻之文库 | ❌ 站内 500 |
+| ciyuanji.com 次元姬 | ❌ SPA 渲染，搜索参数加密 |
+| 23qb.com 铅笔小说 | ❌ Cloudflare 403 |
+| czbooks / novel543 / ttkan | ❌ Cloudflare 403 |
+| esjzone.cc | ❌ 连接被拒 |
+| qingnovel.com | ❌ Cloudflare 403 |
+
+## 十八、返回键逐级返回（v6）
+
+- `navLevel` 记录当前层级：0=书架、1=详情/设置/搜索/下载、2=阅读页/目录页
+- 返回键逻辑：
+  - 层级 2 → 回到详情页（小说回小说详情，漫画回漫画详情）
+  - 层级 1 → 回到对应书架（小说模式回小说书架）
+  - 层级 0 → 退出 App
+- `navMode`（comic/novel）保证不会从小说页跳回漫画书架
+- 小说目录页（showNovelToc）也登记为层级 2，返回回到书籍详情而不是书架
+
+## 十九、哔哩轻小说解析要点（实测）
+
+- **书籍页 `/novel/<id>.html`**：只有 og:meta（书名/作者/封面/简介），**没有章节列表**
+- **目录页 `/novel/<id>/catalog`**：章节全在这里，链接形如 `/novel/<id>/<chid>.html`；卷链接 `vol_*.html` 要过滤掉
+- **章节页**：正文在 `#TextContent`（class 同名），内容是 `<p>` 序列；开头有 `div.dag` 广告块和 adsbygoogle `<script>`，必须剥掉
+- `htmlToText` 已全局加 `script/style/ins` 剥离，避免脚本 JSON 混进正文
+- 注意 `og:novel:read_url` 不是每本都有 → 目录 URL 一律自己拼 `/novel/<id>/catalog`，失败再退回书籍页
+
+## 二十、轻小说文库（wenku8）可用性实测（v7）
+
+- **首页 302，但书籍页 200 可抓**：`https://www.wenku8.net/book/<id>.htm`（24KB，非 CF 验证页）
+- **编码是 GBK**：jsoup 需 `response.charset("GBK")`，否则中文乱码；已在 `get()` 里对含 `wenku8` 的 URL 强制 GBK
+- **搜索**：`https://www.wenku8.net/modules/article/search.php?searchkey=<GBK 编码关键词>`，结果页有 `/book/<id>.htm` 链接
+  - Java 用 `URLEncoder.encode(key, "GBK")` 编码关键词
+- **目录页**：书籍页里的 `/novel/<id>/<vol>/index.htm`，章节是 `<n>.htm`
+- **正文**：`#content`
+- 手机上对应的 App 是 `org.mewx.wenku8`（官方客户端），其收藏列表存在应用私有目录，adb shell（uid 2000）读不到，只能从界面读或让用户手输
+
+## 二十一、哔哩轻小说（linovelib）全库书名索引法
+
+轻小说文库（wenku8）有 Cloudflare/WAF，匿名连续抓取会被 `Access denied`（实测并发 3、间隔 120ms 时成功率仅约 12%），且 `search.php` 用 POST 直接 403。**改用哔哩轻小说做书名检索**：
+
+- 站点：`https://www.linovelib.com/novel/<id>.html`，id 从 1 递增，有效区间约 1–9000（10000 起返回「出现错误」）。
+- 页面 `<title>` 形如 `书名_作者作品_文库_哔哩轻小说`，UTF-8，**Node 可直接解码**，不需要 GBK。
+- 用 18 并发、每次间隔 40ms 扫 401–9000，约 5.5 分钟拿到 762 本有效书；先扫到 300 本时就能命中「史莱姆」（id=6）。
+- 命中结果示例：史莱姆=6、我们不可能成为恋人=2727、败北女角太多了=3095。
+- 导入：App「小说书架 → 导入链接」粘贴 `https://www.linovelib.com/novel/<id>.html` → 加入书架 → 「⬇ 离线」。
+
+### 章节解析关键
+- 目录页固定为 `/novel/<bid>/catalog`（**不要**依赖 `og:novel:read_url`，部分书缺失会退化成书籍页导致 0 章）。
+- 章节链接形如 `/novel/<bid>/<chapter>.html`。
+- 连续请求 4 次以上会触发反爬（返回无章节的页面），因此 `tocLnv` 只尝试 `catalog` 和 `read_url` 两次，并在两次之间 sleep 350ms。
+
+### 书架去重坑
+- `Novels.info()` 返回的对象**不含 `url`/`sid`**，必须由调用方（`openNovel`）补上，否则所有导入的书 `url` 都是空字符串，`addNovelShelf` 会按 url 去重把它们互相覆盖，书架永远只有一本。
+
+## 二十二、插图（小说配图）—— 2026-12-09 更新
+
+轻小说普遍带扫图插画，之前正文解析直接把 `<img>` 丢掉，等于图全丢。修复要点：
+
+- **懒加载**：源站真实图片在 `data-src`，`src` 是占位 ` /images/sloading.svg`。取值顺序必须是 `data-src` → `src`，并过滤 `sloading` / `.svg`。
+- **多图粘连坑**：最初把多张图拼成一行 `［插图］url1［插图］url2…`，解析时整行当成一个 URL，导致全部失效、页面只剩文字。**每张图必须单独一行**。
+- **位置**：插图章通常图在前，所以把图片块拼在正文之前返回（`imgs2 + "\n" + out`）。
+- **渲染**：正文按 `［插图］` 前缀行切分，交替生成 TextView 与 ImageView（`addNovelBlocks`），平板双栏也走同一函数。
+- **离线带图**：下载章节时用 `prefetchNovelImages` 异步预取（2 线程），缓存目录固定 `imgcache/novel_img`，清「图片缓存」时保留该目录。
+- **线程安全**：`ImageLoader.bookKey` 是实例字段，4 个下载线程共用会互相覆盖目录；改用新增的 `loadIn(key,…)` / `fetchSyncIn(key,…)` 显式传目录。
+- **错误页过滤**：源站对被下架的章节返回「沒有可閱讀的章節 / 审核未通过」，这类文本必须判为空，否则会把错误页存成离线正文。
+
+## 二十三、目录完整性 —— 2026-12-09 更新
+
+- 之前详情页只渲染「最后 12 章」的 TextView，用户看不到完整目录。
+- 改为 `ListView` + `BaseAdapter` 虚拟化渲染**全部章节**，标题显示「目录 · 共 N 章」，并用 `novelPosOf` 自动定位到上次阅读位置。
+- 搜索时**本地索引必须同步先行**：`doNovelSearch` 里先同步跑 `Novels.search("lnv", key)` 拿到本地命中，再并发跑网络源；否则 4 线程池要先等别人，22 秒 deadline 一到本地结果就丢了。
+
+## 二十四、本轮新增功能（build97，2026-12-09）
+
+- 阅读进度：顶部 `章节名 12/332 · 3%`
+- 书签：`Store.toggleBookmark/isBookmarked/bookmarks`，JSON 存 `bookmarks.json`
+- 听书：`speakChapter`，系统 TTS，按句切分、单次 ≤3500 字
+- 睡眠定时：`sleepTimerDialog`，到点 `moveTaskToBack`
+- 检查更新：`checkNovelUpdate`，拉最新目录与本地离线文件比对
+- 复制章节链接：ClipboardManager
+- 书架排序：`sortShelf`，4 种规则（最近阅读/加入时间/书名/进度）
+- 搜索历史：`Store.addSearchHistory/searchHistory/clearSearchHistory`，书架搜索框下方横向 chips
+- 数据备份：`backupData`，把书架/进度/书签/配置/图源压成 zip 写到 Download
