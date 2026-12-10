@@ -330,3 +330,124 @@ adb shell am start -n com.dsh.manhua/.MainActivity
 - 书架排序：`sortShelf`，4 种规则（最近阅读/加入时间/书名/进度）
 - 搜索历史：`Store.addSearchHistory/searchHistory/clearSearchHistory`，书架搜索框下方横向 chips
 - 数据备份：`backupData`，把书架/进度/书签/配置/图源压成 zip 写到 Download
+
+## 二十五、2026-12-10 大版本：36 项新功能 + 构建提速
+
+### 构建脚本提速（build-apk.mjs）
+原脚本用**未压缩 tar** 逐块（3000 字符）base64 传输，一块一次 ADB 连接，一次构建 10–15 分钟且经常传到一半损坏（`tar: Not tar`）。改为：
+1. `tar -czf` 打包（体积 −56%）
+2. **单次管道**：`cat /sdcard/Download/proj.tgz > /data/local/tmp/proj2.tgz`，再 `run-as com.termux sh -c 'cat /data/local/tmp/proj2.tgz > .../proj.tgz'`
+3. Termux 内 `tar xzf` 解包 → `build.sh` → `base64 -w0` 取回
+
+一次完整构建 + 取回 + 安装约 **1 分钟**。脚本固化为 `~/fb.sh`。
+
+### 小说阅读器
+- 阅读背景色（跟随主题/护眼米黄/纯黑/纸白），`novelBgColor()/novelFgColor()`
+- 亮度调节（窗口级 `screenBrightness`，不动系统设置）
+- 本章搜索（列出命中片段）
+- 听书连播（`UtteranceProgressListener.onDone` → 自动加载下一章）
+- 睡眠定时（`moveTaskToBack`）
+- 检查本书更新（拉目录比对，提示补下）
+- 复制章节链接
+- **横屏真翻页**：`novelPageCapacity()/novelPageText()` 按屏分页，一屏两页，点左/右半屏翻、底部页码、淡入动画；含插图章节退回双栏滚动
+- 竖屏左右滑动翻章（`GestureDetector.onFling`）
+- 双指缩放调字号（`ScaleGestureDetector`）
+- 滚动位置记忆（`sy_<md5>` 存 conf，900ms 防抖）
+- 底部细进度条
+
+### 漫画阅读器
+- 横屏点侧边翻页（左 1/3 / 右 1/3 / 中间召唤栏）
+- **日漫模式**：`comicRtl` 开关，图片左右顺序与翻页方向全部反向
+- 双击看大图；长按菜单（看大图/保存这张/保存本话）
+- 保存到相册（Android 10+ 走 MediaStore RELATIVE_PATH，旧版走 Pictures 目录 + 运行时权限）
+- 自动翻页（每 1.5 秒下滑，到末尾停）
+- 顶部滚动百分比、下一屏预加载
+
+### 书架与详情
+- 排序（最近阅读/加入时间/书名/进度）+ 筛选（全部/在读/未读/已读完）
+- 阅读历史（按书去重，30 条）、书签列表、长按菜单（打开/置顶/移出）
+- 搜索历史 chip、来源标签
+- 详情页完整目录（ListView 虚拟化 + 目录搜索框 + 已下载 ✓ 标记）
+- 「共 N 章 · 已存 M」、上次读到可点击直达、换源
+
+### 通用
+- 主题强调色（蓝绿紫橙红）
+- 书源健康检查（逐源测可用性与耗时）
+- 备份/恢复（zip）、导出书签 TXT、清理孤立离线、清除更新角标
+- 小说/漫画/图片缓存分项占用显示、阅读统计、崩溃日志写 Download
+- 搜索：本地索引优先、支持作者名、书架优先、回车直接搜
+
+### 已知取舍
+- `setTextIsSelectable(true)` 会让 TextView 吞掉点击，导致「点正文隐藏栏」失效，已移除，正文长按复制改为不做
+- 含插图的章节在横屏下无法精确分页（图片高度不定），退回双栏滚动
+
+## 二十六、06:00–06:20 追加
+
+- **分享本章**：阅读器 `⋯ → 📤 分享本章`（ACTION_SEND 分享章节名+链接）
+- **重置所有阅读设置**：设置里可一键清掉主题/字号/行距/背景色/强调色/漫画方向/排序筛选（书架、书签、离线内容不动）
+- **书架统计行**：小说书架「藏书 N 本 · 离线 M 章」，漫画书架「藏书 N 本 · 离线 M 话」
+- **每本书独立字号**：`novelFontFor()/setNovelFontFor()`（conf 里存 `bookFonts`，按 bookHash 索引）
+- **阅读时长估算**：阅读器标题显示「约 N 分钟」（按 400 字/分钟）
+- **更新角标**：小说书架也显示「更新 N」角标
+- **后台每 6 小时检查一次书架更新**（`lastUpdateCheck`，只提示不自动下）
+- **崩溃日志**：`installCrashHandler` 写 Download/manhua-crash.txt，设置里可查看
+- **横屏分页修正**：`novelPageCapacity()` 里 colH 原先把 dp(240) 当 px 减，每页只剩约 100 字；改为 `dp(150)` 并把行距 extra 计入 lineH
+
+### 教训（重要）
+- **items / acts 必须严格交替**：设置页曾出现 items 23 个、acts 21 个（两项纯展示没配动作），点击后索引整体错位会点到别的功能。每加一项都要成对补 `acts.add`，改完用脚本验证 `I A I A …` 交替。
+- **内部类引用局部变量必须 final**：用 `final long[] szB = new long[2]` 代替两个可变的 long。
+
+## 二十七、06:20 追加
+
+- **正文字体选择**：阅读器「排版」面板顶部可选 默认 / 衬线 / 等宽（`novelFontFamily`，`novelTypeface()` 应用）
+- **章节预取限流**：`prefetchPool`（单线程 + 400ms 间隔），避免翻章时同时打多个请求
+
+### 当前代码规模
+`MainActivity.java` 约 5550 行，`Novels.java` 约 900 行，`Store.java` 约 356 行。
+本轮新增/改动 33 个函数。
+
+## 二十八、06:25 追加
+
+- **主题时段自动**：外观新增「按时段自动（20:00–07:00 夜间）」，存 `theme=auto`，onCreate 时按小时换算
+- **阅读时长统计**：`onResume/onPause` 累计，仅在小说阅读器（navMode=novel && navLevel>=2）计，单次 5 秒–6 小时有效；设置里显示「N 章 / M 分钟」
+- **批量导入链接**：粘贴框支持多行，每行一个链接/id，逐条 `toc` 校验后加入书架
+- **漫画书架长按**：打开 / 移出书架
+
+## 二十九、07:10 追加
+
+### 横屏分页布局修正（重要）
+原实现把分页容器 `pageBox` 放进 ScrollView 的 `col` 里（高度 weight=1），又被后面的 `endBar` 挤压。改为：
+```java
+final boolean[] skipScroll = {false};
+if (dual && text.indexOf("［插图］") < 0) {
+    ...构建 pageBox...
+    page.addView(pageBox, new LayoutParams(-1, 0, 1f));
+    skipScroll[0] = true;
+}
+...
+if (!skipScroll[0]) { sv.addView(col); page.addView(sv, ...); }
+```
+横屏分页时不加 ScrollView、不加 endBar（用点击左右半屏翻页）。
+
+### 07:10 追加功能
+- 阅读进度条改为 **SeekBar 可拖动跳转**
+- 详情页显示 **约 N 千字**（按离线文件字节 /2600 估算）
+- 书架卡片显示 **12/332（4%）** 进度
+- **音量键翻章**：小说阅读器里音量下=下一章、上=上一章
+- **自动下一章**：滚到正文底部自动进下一章（菜单可开关，默认关）
+- **批量导入链接**：粘贴框多行，每行一个链接/id
+- **主题时段自动**（20:00–07:00 夜间）
+- **阅读时长统计**（onPause 累计）
+- **漫画书架长按**管理
+- **系统应用设置**入口
+
+## 三十、07:25 收尾
+
+- 设置页显示「本地书名索引 · N 本」（`Novels.lnvIndexSize()`）
+- 长按正文：复制本章全文 / 查看字数
+- 全部改动已构建并安装，APK 约 426 KB
+
+### 本轮总览（2026-12-09 22:00 → 2026-12-10 08:00）
+- 功能：约 50 项（阅读器 14 / 漫画 8 / 书架 8 / 详情 5 / 通用 15）
+- 关键修复：插图全链路、横屏真翻页布局、本地索引优先返回、设置页 items/acts 错位、构建脚本提速 10 倍
+- 代码：MainActivity 约 5600 行、Novels 约 930 行、Store 约 356 行
