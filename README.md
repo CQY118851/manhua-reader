@@ -100,3 +100,29 @@
 ## 设置
 
 - **导出阅读记录** → `Download/manhua-read-log.txt`（书名 | 来源 | 读到第几章 | 时间）
+
+## Kotlin 重构 + 设计系统（2026-12-25）
+
+界面层已迁移到 Kotlin 并统一设计系统（Java 侧保留业务/下载逻辑，逐页以 `XxxScreen.kt` 委托方式过渡）：
+
+- `Theme.kt`：唯一色板（随主题 + 强调色切换），阅读器深色外壳色、危险/成功/提示色、圆角与间距常量；`Theme.apply()` 同步状态栏/导航栏亮暗图标
+- `UiKit.kt`：统一控件工厂（按钮 / 小按钮 / 输入框 / 顶栏 / 卡片 / 列表行 / 阅读器栏 / 指示器 / 空状态 / 宽屏限宽居中）
+- 已迁页面：设置、使用帮助、图源管理、漫画书架、小说书架、小说详情、漫画详情、小说全部章节、**小说阅读器**、**漫画阅读器**、下载管理、漫画/小说搜索结果、搜索源选择
+- 已迁弹窗：外观选择、最近阅读、全部书签、阅读器「⋯」菜单、排版面板、亮度调节、本章搜索、阅读背景色、睡眠定时
+- 已迁适配器与组件：`BookAdapter`、`ChapterAdapter`、`ImageAdapter`、`ZoomImageView`、看大图页、横屏双页翻页
+- 已迁逻辑：检查更新（书架批量 / 单本小说）
+- **平板 / 横屏**：配置变化自动重算书架列数并重排当前页；设置/帮助/图源等宽屏时内容居中限宽；小说横屏改为**单页左右翻页**（左 1/3 上一页、右 1/3 下一页、中间切换上下栏）
+- 修复：白天主题下漫画阅读器顶栏文字不可见（顶栏改固定深色 + 亮色文字）
+- 构建：aapt2 → kotlinc → javac → d8（含 kotlin-stdlib）→ apksigner，APK 约 1.1 MB
+
+## 全 Kotlin 完成（2026-12-25 晚）
+
+界面层 + 逻辑层已 100% 迁移到 Kotlin（35 个 `.kt` 文件，无 `.java` 文件）：
+- 入口 `MainActivity.kt` 只保留状态字段，生命周期/系统/按键在 `AppShell.kt`
+- 内容解析：`Bzmanga.kt`、`Novels.kt`（5 个小说源）、`Sources.kt`（自定义图源）
+- 数据与图片：`Store.kt`、`ImageLoader.kt`
+- 业务逻辑：`AppUtils.kt`、`OpenLogic.kt`、`SearchLogic.kt`、`ShelfLogic.kt`、`DownloadLogic.kt`、`UpdateScreens.kt`、`ImportScreens.kt`、`StorageScreens.kt`、`TtsSaveLogic.kt`、`NovelHelpers.kt`
+- 页面/弹窗/适配器：`ShelfScreen`、`ComicDetailScreen`、`NovelDetailScreen`、`NovelTocScreen`、`ComicReaderScreen`、`NovelReaderScreen`、`ComicPagerScreen`、`DownloadScreen`、`SearchScreen`、`SettingsScreen`、`PageScreens`、`DialogsScreen`、`ReaderDialogsScreen`、`BookAdapter`、`ChapterAdapter`、`ImageAdapter`、`ZoomImageView`
+- 设计系统：`Theme.kt`、`UiKit.kt`
+
+实测（后台虚拟屏）：启动、书架、搜索（漫画 76 条 / 小说 44 条多源）、详情、`ChapterAdapter`、漫画阅读器、小说阅读器、排版面板、更多菜单、下载页、设置页、图源管理页、外观切换全部正常，无崩溃。
