@@ -126,3 +126,8 @@
 - 设计系统：`Theme.kt`、`UiKit.kt`
 
 实测（后台虚拟屏）：启动、书架、搜索（漫画 76 条 / 小说 44 条多源）、详情、`ChapterAdapter`、漫画阅读器、小说阅读器、排版面板、更多菜单、下载页、设置页、图源管理页、外观切换全部正常，无崩溃。
+
+## 修复：轻小说文库登录页打不开（2026-12-26）
+
+- 书架「轻小说文库」登录页原来加载 `m.wenku8.net`，该手机子域已无 DNS 解析（`wenku8.net` / `www.wenku8.net` 正常）
+- 改为 `https://www.wenku8.net/login.php`，并在 `onReceivedError` 里对 `m.wenku8.net` 做兜底跳转；登录页开启整页适配 + 双指缩放
