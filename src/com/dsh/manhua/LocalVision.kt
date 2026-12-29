@@ -107,7 +107,7 @@ object LocalVision {
         AlertDialog.Builder(a)
             .setTitle("本地视觉模型（实验）")
             .setMessage(statusText(a) +
-                "\n\n当前 CPU 核心数：${configuredCores(a)} 核，仅用于本地模型。模型推理单张约需 1～5 分钟，耗电/发热明显。它已接到离线缓存页的「本地大模型」按钮，对已对齐章节的两源歧义页做复核；这里的按钮只单独测试内嵌模型。" +
+                "\n\n当前 CPU 核心数：${configuredCores(a)} 核，仅用于本地模型。模型推理单张约需 1～5 分钟，耗电/发热明显。它已接到离线缓存页的「本地大模型」和阅读器「去广告」按钮，用不同图源逐页比较广告/水印/清晰度，选出更干净、更清晰的版本并做画质增强；这里的按钮只单独测试内嵌模型。" +
                 "\n\n使用内置样张运行一次识别。")
             .setPositiveButton("开始测试") { _, _ -> startTest(a) }
             .setNegativeButton("取消", null)
@@ -174,6 +174,9 @@ object LocalVision {
         cmd.add("--temp"); cmd.add("0.2")
         cmd.add("--top-p"); cmd.add("0.9")
         cmd.add("--image-max-tokens"); cmd.add(TEST_IMAGE_TOKENS.toString())
+        // 使用模型自带的聊天模板（当前 1B 根目录 GGUF 模板已关闭思考），
+        // 避免 llama.cpp 内置模板强制长推理导致答案被截断/误判。
+        cmd.add("--jinja")
         cmd.add("--log-file"); cmd.add(logFile.absolutePath)
         cmd.add("--image"); cmd.add(image.absolutePath)
         cmd.add("-p"); cmd.add(prompt)

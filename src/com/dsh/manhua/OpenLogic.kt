@@ -176,6 +176,19 @@ object OpenLogic {
                 a.ui.post { a.showReader(name + "（离线）", fl) }
                 return@execute
             }
+            // 在线章节如果之前做过「去广告/模型净版」，优先显示保存的净版页面。
+            val cleanRecOnline = CleanStore.load(a, bookUrl, Store.bookHash(chUrl))
+            if (cleanRecOnline != null) {
+                val cleanImages = cleanRecOnline.optJSONArray("images")
+                if (cleanImages != null && cleanImages.length() > 0) {
+                    val refs = cleanRecOnline.optJSONObject("refs")
+                    a.ui.post {
+                        a.cleanImageRefs = refs
+                        a.showReader(name + "（净版）", cleanImages)
+                    }
+                    return@execute
+                }
+            }
             var images: JSONArray? = JSONArray()
             try {
                 if (Bzmanga.SOURCE == a.currentSource) {

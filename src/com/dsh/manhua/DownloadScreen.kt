@@ -15,7 +15,7 @@ import java.io.File
  * 离线缓存页：
  * - 顶部是“有 N 个任务正在进行”的可展开区域，展开后显示进度、取消；
  * - 下面是“已缓存”书籍列表；
- * - 页面中部有三个按钮：多源对齐、本地大模型、同时下载数量。
+ * - 页面中部有三个按钮：多源对齐、本地大模型（去广告/清晰增强）、同时下载数量。
  */
 object DownloadScreen {
     private data class CachedNovel(
@@ -109,7 +109,7 @@ object DownloadScreen {
             val books = if (cachedBooks.isNotEmpty()) cachedBooks else try {
                 OfflineLibrary.scan(a)
             } catch (e: Exception) { emptyList() }
-            MultiSourceClean.openModelPicker(a, books)
+            MultiSourceClean.openAdCleanPicker(a, books)
         }
         actions.addView(modelBtn, modelLp)
 
@@ -120,6 +120,15 @@ object DownloadScreen {
         conc.setOnClickListener { a.pickConcurrency() }
         actions.addView(conc, concLp)
         concurrencyBtn = conc
+
+        val adHint = UiKit.text(a, "本地大模型：跨源去广告/二维码，优先选更清晰版本并做画质增强", 11.5f, Theme.dim)
+        val adHintLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        adHintLp.topMargin = UiKit.dp(a, 2f)
+        adHintLp.bottomMargin = UiKit.dp(a, 2f)
+        content.addView(adHint, adHintLp)
 
         content.addView(UiKit.sectionTitle(a, "已缓存"))
         cachedBox = LinearLayout(a)

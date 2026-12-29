@@ -1,9 +1,9 @@
-# 漫华阅读器 · 全 Kotlin 重构 & 设计规范（2026-12-29，v1.19）
+# 漫华阅读器 · 全 Kotlin 重构 & 设计规范（2026-12-29，v1.20）
 
 ## 状态：100% Kotlin
-`src/com/dsh/manhua/` 下共 41 个 Kotlin 文件、12976 行，**没有 .java 文件**。
-构建：`~/apk-builder/build.sh`（Termux）：`aapt2 → kotlinc(全部 kt) → javac(0 文件) → d8(classes + kotlin-stdlib.jar + jsoup.jar) → apksigner`。
-APK ≈ 1.81 GB（versionName 1.19 / versionCode 22；内嵌 MiniCPM-V 4.7 1B 与 llama.cpp，仅 arm64）。
+`src/com/dsh/manhua/` 下共 43 个 Kotlin 文件、13909 行，**没有 .java 文件**。
+构建：`~/apk-builder/build.sh`（Termux）：`aapt2 → kotlinc(全部 kt) → javac(0 文件) → d8(classes + kotlin-stdlib.jar + jsoup.jar + libs/*.jar) → apksigner`。
+APK ≈ 1.81 GB（versionName 1.20 / versionCode 23；内嵌 MiniCPM-V 4.7 1B、llama.cpp、Real-ESRGAN x4v3 TFLite 与 libtensorflowlite_jni，仅 arm64）。
 
 ## 文件结构
 | 文件 | 职责 |
@@ -17,13 +17,15 @@ APK ≈ 1.81 GB（versionName 1.19 / versionCode 22；内嵌 MiniCPM-V 4.7 1B �
 | `OpenLogic.kt` | 打开漫画详情（缓存秒开+后台刷新）、打开小说（离线目录缓存）、打开漫画章节（离线图片优先）、打开小说章节 |
 | `ComicDetailScreen.kt` / `NovelDetailScreen.kt` / `NovelTocScreen.kt` | 详情页 / 小说详情 / 小说全部章节 |
 | `ComicReaderScreen.kt` / `ComicPagerScreen.kt` / `ImageAdapter.kt` | 漫画阅读器（工具栏、点击分区、双指缩放、自动翻页）、`ZoomImageView`、看大图、横屏双页 `dualPager` |
-| `MultiSourceClean.kt` | 多源净版：全部自定义源搜索同章→pHash 序列对齐→逐页多数决/质量优先；两源歧义页及无歧义时一页抽查交给本地视觉模型；低/中/高强度、缓存门槛、结果页按图片 URL 记录各自 Referer |
-| `CleanStore.kt` | 每章对齐/模型状态的持久化（images/refs/summary/review/modelReviewed/modelSummary）；对齐、模型各跳过已完成章节 |
-| `LocalVision.kt` | 内嵌 MiniCPM-V 1B/llama.cpp 的启动、样张测试、进程与超时管理；模型权重按 native lib 方式打进 APK |
+| `MultiSourceClean.kt` | 多源净版：全部自定义源搜索同章→pHash 序列对齐→逐页多数决/质量优先；去广告模式（adMode）用全部源 + 页序兜底、逐页候选聚类后每页一次本地模型选择、多源合成；对齐模式保留两源歧义页模型复核；低/中/高强度、缓存门槛、结果页按图片 URL 记录各自 Referer |
+| `PageFusion.kt` | 去广告后的干净页合成：只融合宽高比接近且分块像素差很小的其他源版本，加权平均 + USM 锐化，再调用 `ImageSr` 超分；输出 clean-pages 或失败回退 |
+| `ImageSr.kt` | 第二模型 Real-ESRGAN x4v3（TFLite w8a8）；assets 模型复制到 cacheDir、128×128 分块推理、最多 2 倍/最长边 2200、开关与日志 |
+| `CleanStore.kt` | 每章对齐/模型状态的持久化（images/refs/summary/review/modelReviewed/modelSummary）；对齐、模型各跳过已完成章节；模型结果写回离线缓存并清理 clean-pages/clean-originals |
+| `LocalVision.kt` | 内嵌 MiniCPM-V 1B/llama.cpp 的启动、样张测试、进程与超时管理；调用带 `--jinja`（使用模型自带的非思考模板）；模型权重按 native lib 方式打进 APK |
 | `NovelReaderScreen.kt` / `NovelHelpers.kt` | 小说阅读器（竖屏滚动、横屏单页左右翻页、手势、长按菜单、进度条、位置记忆）、插图分块、字体、分页容量、背景色、排版保存 |
 | `DialogsScreen.kt` / `ReaderDialogsScreen.kt` | 外观选择、阅读历史、书签、更多菜单、排版、亮度、本章搜索、背景色、睡眠定时 |
 | `OfflineLibrary.kt` | 把 `files/data/offline` 按书聚合为封面/已缓存话数/大小，供离线缓存页和模型选择器使用；缺书目录时回退书架信息 |
-| `DownloadScreen.kt` / `DownloadLogic.kt` | 离线缓存页（顶部可点开的活动任务、底部已缓存书籍、两枚按钮）、下载弹窗、小说离线下载（4 线程+失败重试+failed.txt+补下）、队列持久化/恢复、整章下载 |
+| `DownloadScreen.kt` / `DownloadLogic.kt` | 离线缓存页（顶部可点开的活动任务、底部已缓存书籍、三枚按钮：多源对齐 / 本地大模型（去广告+画质增强，合并入口）/ 同时下载 N）、下载弹窗、小说离线下载（失败重试+failed.txt+补下）、队列持久化/恢复、整章下载 |
 | `StorageScreens.kt` | 缓存/离线统计与清理、书源健康检查、备份/恢复 zip、导出阅读记录/书签、清理孤立正文 |
 | `UpdateScreens.kt` | 书架批量检查更新、单本小说检查更新 |
 | `ImportScreens.kt` | 链接导入（包子漫画 slug，或完整详情页 URL 命中自定义源后按该源导入；导入后排序并写详情缓存）、粘贴小说链接（多行/简写 id）、同时下载数 |
@@ -165,3 +167,15 @@ APK ≈ 1.81 GB（versionName 1.19 / versionCode 22；内嵌 MiniCPM-V 4.7 1B �
 - 小说下载对齐：`ShelfScreen.showNovel` 顶栏增加“漫画”回到漫画书架，按钮改“链接”，下载按钮直接 `showDownloads()`；菜单新增“清理离线内容”、“下载与缓存”；`DownloadScreen.refreshActive` 增加 `a.novelDlRunning` 任务卡（标题计数、进度、失败数、停止）；`countRunning` 把小说任务算入，结束后触发缓存重扫。
 - `DownloadLogic.startNovelDownload`：线程数取 `downloadConcurrency(a)`（1..32）；使用 `AtomicInteger` 计入本任务 done/failed 并在处于当前 `novelDlGeneration` 时写回 `a.novelDlDone/novelDlFailed`；停止后再启动会递增代数，旧线程退出且不会改新任务状态；结束时区分 stopped 与完成 toast。
 - 测试：用临时合成缓存验证漫画、小说左滑单删及 clean/clean-originals/imgcache 清理；小说书架进入缓存页并返回正常；自测下载 12 章成功 10 章、失败 2 章写入 failed.txt；调试钩子、临时目录和调试标记已清理；用户原有 87 条 clean 记录、4 本小说、3 本漫画离线数据未变。后台虚拟屏进程在测试中途被回收，活动进度卡未完成视觉复核。
+
+## 2026-12-29 模型去广告 + 多源合成 + Real-ESRGAN（v1.20）
+- 版本：`versionCode=23` / `versionName=1.20`，APK 1,817,352,539 B（md5 `565ad77fb77e39d6a2f36a5924cc69d5`）；v1.19 备份 `out/manhua-v1.19-code22.apk`。
+- 入口：缓存页不再有独立“去广告”按钮；“本地大模型”按钮 → `openAdCleanPicker`（已缓存漫画章节），按钮下有一行说明；阅读器底栏“多源 | 去广告 | 下一章”。两处确认框都说明多源对齐、模型比较、融合、Real-ESRGAN、前台/插电和“所有源同位置都有广告则无法恢复”。
+- 去广告计算（`MultiSourceClean.compute(..., adMode=true)`）：
+  - 固定 HIGH / 全部可用源；`maxAlt = orderedSourceNames(a).size`；对齐后若页数相同且多数映射在对角线，对未匹配页做页序兜底。
+  - 每页候选按画面聚类（`sameAdPage` = 宽高比差 ≤1.5% 且差异 <1.5），每簇取分辨率最高一版；`adCandidateReps` 去重后，当前版（源 0 或同画面簇） vs 其余簇中像素面积最大者，只调用一次 `reviewCandidateWithModel`（提示词 `VLM_AD_PROMPT`）。
+  - 选中源写入 `chosen[page]`；结果构造 images 时仍回退当前源；`PageFusion.synthesize` 以选中版为基准融合其他源，成功则 `images[page]` 换成 clean-pages 本地路径；`review` 留空，`saveModelReviewed` 并写 `modelReviewed=true`。
+  - 离线：`saveModelReviewed → applyToCache` 把 images 写回 `data/offline/<bookHash>/<chKey>/<页>.jpg`，再 `cleanupSynthIfSafe` 删除 clean-pages；在线章节保留 clean-pages，`OpenLogic.openChapter` 也读 `CleanStore` 记录。
+- 模型运行时修复：`LocalVision.run` 的 llama-mtmd-cli 参数增加 `--jinja`。根目录 MiniCPM-V 4.7 1B GGUF 的模板已关闭思考；llama.cpp 内置模板会强制思考并把答案挤出 256 token。修复后 1B 对广告对比图稳定返回 `B`（图像编码约 2.5 分钟/张）。`TEST_IMAGE_TOKENS=256`。
+- 画质模型：`assets/realesrgan_x4v3.tflite` 来自 Qualcomm AI Hub `Real-ESRGAN-General-x4v3` w8a8（1,308,440 B）；输入 `[1,128,128,3] UINT8`（scale 0.003921569），输出 `[1,512,512,3] UINT8`（scale 0.0049721394、zp 25）。`ImageSr.enhance` 分块 128、输出最多 2×/2200、源 >1500 跳过；单块 704ms/8 线程。依赖 `libtensorflowlite_jni.so` 与 `libs/tensorflow-lite-2.16.1.jar`、`tensorflow-lite-api-2.16.1.jar`；build.sh 自动把 `libs/*.jar` 加入编译和 d8。设置 → 本地模型画质增强可开关（`srEnhance`，默认 true）。
+- 验证：v1.20 安装后 versionName/versionCode、非 debuggable、native 库与 APK assets 均核对通过，App 进程可启动；模型单页 `out=B` 已实测。完整“选版→融合→超分→写回”端到端未跑完（后台虚拟屏被冻结/锁屏），融合与超分失败均有回退。

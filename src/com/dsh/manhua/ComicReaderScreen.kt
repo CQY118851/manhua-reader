@@ -266,6 +266,11 @@ object ComicReaderScreen {
         ms.setPadding(UiKit.dp(a, 7f), 0, UiKit.dp(a, 7f), 0)
         ms.setOnClickListener { MultiSourceClean.directStart(a) }
         bottom.addView(ms)
+        val adClean = UiKit.text(a, "去广告", 12.5f, Theme.accent)
+        adClean.gravity = Gravity.CENTER
+        adClean.setPadding(UiKit.dp(a, 5f), 0, UiKit.dp(a, 5f), 0)
+        adClean.setOnClickListener { MultiSourceClean.confirmAdCleanCurrent(a) }
+        bottom.addView(adClean)
         val nx = UiKit.text(a, "下一章", 15f, Theme.onDark)
         nx.setTypeface(null, Typeface.BOLD)
         nx.gravity = Gravity.CENTER

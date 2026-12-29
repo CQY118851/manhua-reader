@@ -156,6 +156,14 @@ object SettingsScreen {
         // ---------- 更多与关于 ----------
         section("更多与关于")
         row("本地视觉模型（实验）", if (LocalVision.available(a)) "1B · 已内嵌" else "未找到") { LocalVision.showTestDialog(a) }
+        row("本地模型画质增强", when {
+            !ImageSr.available(a) -> "Real-ESRGAN 未找到"
+            ImageSr.enabled(a) -> "Real-ESRGAN · 开"
+            else -> "Real-ESRGAN · 关"
+        }) {
+            if (ImageSr.available(a)) ImageSr.toggleEnabled(a)
+            else a.toast("未找到内嵌的 Real-ESRGAN 模型")
+        }
         row("本地模型 CPU 核心数", "${LocalVision.configuredCores(a)} 核") { LocalVision.chooseCores(a) }
         row("每章对齐线程数", "${MultiSourceClean.alignThreadCount(a)} 线程") { MultiSourceClean.chooseAlignThreads(a) }
         row("批量并行章节数", "${MultiSourceClean.batchWorkerCount(a)} 章") { MultiSourceClean.chooseBatchWorkers(a) }

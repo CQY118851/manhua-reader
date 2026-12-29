@@ -12,6 +12,11 @@ KOTLIN_STDLIB=$PREFIX/opt/kotlin/lib/kotlin-stdlib.jar
 EXTRA_JARS=$HOME/jsoup.jar
 PROJ=$(cd "$1" && pwd)
 KS=$HOME/debug.keystore
+if [ -d "$PROJ/libs" ]; then
+  for j in "$PROJ"/libs/*.jar; do
+    [ -f "$j" ] && EXTRA_JARS="$EXTRA_JARS:$j"
+  done
+fi
 [ -f "$ANDROID_JAR" ] || { echo "ERROR: $ANDROID_JAR 不存在"; exit 1; }
 [ -f "$PROJ/AndroidManifest.xml" ] || { echo "ERROR: $PROJ/AndroidManifest.xml 不存在"; exit 1; }
 cd "$PROJ"
@@ -41,7 +46,7 @@ javac --release 11 -classpath "$ANDROID_JAR:$EXTRA_JARS:$KOTLIN_STDLIB:build/cla
 echo "== d8"
 D8IN=$(find build/classes -name '*.class')
 if [ -n "$KTS" ]; then D8IN="$D8IN $KOTLIN_STDLIB"; fi
-D8IN="$D8IN $EXTRA_JARS"
+D8IN="$D8IN ${EXTRA_JARS//:/ }"
 d8 --lib "$ANDROID_JAR" --release --output build/dex $D8IN
 echo "== jar classes.dex"
 cd build/dex

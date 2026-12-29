@@ -4,12 +4,12 @@
 
 - 包名 `com.dsh.manhua`，应用名「漫画」
 - 最低 Android 8，目标 Android 14，aarch64 直接安装
-- 当前版本：**v1.19（versionCode 22）**
+- 当前版本：**v1.20（versionCode 23）**
 
 ## 下载
 
-- [**完整 APK（GitHub Releases）**](https://github.com/CQY118851/manhua-reader/releases/latest) —— v1.19，1,813,027,005 B，含本地视觉模型；因超过仓库单文件 100MB 限制，作为 Release 附件上传（`manhua-reader-v1.19-code22.apk`，md5 `8592646439471167c735eb0f06bdc582`）。
-- `manhua-reader-source.tar.gz` —— 当前 v1.19 完整源码（仓库根目录也展开了 `src/`、`res/`、`assets/` 等源码文件）
+- [**完整 APK（GitHub Releases）**](https://github.com/CQY118851/manhua-reader/releases/latest) —— v1.20，1,817,352,539 B，含本地视觉模型与 Real-ESRGAN；因超过仓库单文件 100MB 限制，作为 Release 附件上传（`manhua-reader-v1.20-code23.apk`，md5 `565ad77fb77e39d6a2f36a5924cc69d5`）。
+- `manhua-reader-source.tar.gz` —— 当前 v1.20 完整源码（含 `src/`、`res/`、`assets/`、`libs/`；TFLite native 运行库与 1B 模型权重不随源码包分发）
 - `DESIGN.md` / `项目说明.md` —— 当前设计规范与维护说明
 - `AI操作说明.md` —— 早期界面/操作手册（部分按钮名称已随版本调整）
 
@@ -143,3 +143,13 @@
 - 新增内置源：G社漫画、包子漫画（baozimh）、动漫嗨；批量对齐使用两阶段搜源/目录缓存。
 
 完整包：`manhua-reader-v1.19-code22.apk`（1,813,027,005 B，md5 `8592646439471167c735eb0f06bdc582`），版本 `1.19` / `versionCode 22`，含 MiniCPM-V 4.7 1B 与 llama.cpp，仅 arm64。
+
+## v1.20（2026-12-29）
+
+- **本地模型去广告**：缓存页「本地大模型」按钮改为去广告/清晰增强入口（不再单独放「去广告」按钮），阅读器底栏新增「去广告」。多源对齐后，把每页候选按画面聚类、每页只调用一次 1B 视觉模型，比较第三方广告/二维码/水印与清晰度，优先选更干净、更清晰的源版本。
+- **模型修复**：`llama-mtmd-cli` 增加 `--jinja`，使用 MiniCPM-V 4.7 1B 自带的非思考模板；修复之前强制思考导致答案被截断、模型把干净页误判为“广告更多”的问题。单张约 2.5 分钟。
+- **多源融合**：以 AI 选中版为基准，只把宽高比和分块像素高度相似的其他源版本做加权融合 + 轻量锐化；广告版本不会混入。融合结果写回离线缓存。
+- **Real-ESRGAN 画质增强**：内嵌 Real-ESRGAN General x4v3（TFLite w8a8，约 1.3MB），对融合后的页面按 128×128 分块超分，最多 2 倍/最长边 2200，源图最长边超过 1500 不超分；设置可开关。
+- 限制：模型只能使用其他源真实存在的干净像素，所有源同一位置都盖着同一广告时无法恢复；未接入 LaMa 等修补模型；4B 模型未使用；16KB 页对齐未处理。
+
+完整包：`manhua-reader-v1.20-code23.apk`（1,817,352,539 B，md5 `565ad77fb77e39d6a2f36a5924cc69d5`），版本 `1.20` / `versionCode 23`，含 MiniCPM-V 4.7 1B、llama.cpp、Real-ESRGAN x4v3 与 TensorFlow Lite 运行库，仅 arm64。

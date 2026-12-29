@@ -358,6 +358,7 @@ object CleanStore {
         if (bookHash.isEmpty()) return
         try { AppUtils.deleteTree(File(root(a), bookHash)) } catch (e: Exception) { }
         try { AppUtils.deleteTree(File(File(a.store.dataDir, "clean-originals"), bookHash)) } catch (e: Exception) { }
+        try { AppUtils.deleteTree(File(File(a.store.dataDir, "clean-pages"), bookHash)) } catch (e: Exception) { }
     }
 
     /** 删除全部对齐/模型记录和原图备份；迁移标记保留，避免重复迁移旧记录。 */
@@ -365,5 +366,6 @@ object CleanStore {
     fun deleteAll(a: MainActivity) {
         try { AppUtils.deleteTree(root(a)) } catch (e: Exception) { }
         try { AppUtils.deleteTree(File(a.store.dataDir, "clean-originals")) } catch (e: Exception) { }
+        try { AppUtils.deleteTree(File(a.store.dataDir, "clean-pages")) } catch (e: Exception) { }
     }
 }

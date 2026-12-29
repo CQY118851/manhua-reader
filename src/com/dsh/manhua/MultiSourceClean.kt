@@ -44,7 +44,9 @@ object MultiSourceClean {
     private const val CONF_STRENGTH = "msStrength"
     private const val CONF_AUTO_ALIGN = "autoAlign"
     private const val VLM_COMPARE_PROMPT =
-        "左边A、右边B是同一页漫画的两个版本。请比较哪一张图上的第三方网站、汉化组水印或广告更少；官方平台标识不算。只回答一个字母：A、B 或 SAME。"
+        "左边A、右边B是同一页漫画的两个版本。请优先比较哪一张图上的第三方广告、二维码、网站或汉化组水印更少；若广告/水印多少相近，再比较哪一张更清晰、分辨率更高、压缩模糊更少。官方平台标识不算广告。只回答一个字母：A、B 或 SAME。"
+    private const val VLM_AD_PROMPT =
+        "左边A、右边B是同一页漫画的两个来源版本。请优先比较哪一张图上的第三方广告、二维码、网站或汉化组水印更少；若广告/水印相近，再比较哪一张更清晰、分辨率更高、压缩模糊更少。官方平台标识不算广告。只回答一个字母：A、B 或 SAME。"
     private const val VLM_MAX_TOKENS = 256
     private const val TOC_CACHE_MS = 30 * 60 * 1000L
     private const val CONF_BATCH_WORKERS = "alignBatchWorkers"
@@ -107,7 +109,9 @@ object MultiSourceClean {
         val images: JSONArray,
         val refs: JSONObject,
         val summary: String,
-        val review: JSONArray
+        val review: JSONArray,
+        val modelReviewed: Boolean = false,
+        val modelSummary: String = ""
     )
 
     private class PreparedCached(
@@ -902,6 +906,230 @@ object MultiSourceClean {
         }.start()
     }
 
+    // ======================= 去广告（本地模型跨源） =======================
+
+    private fun adConfirmText(pages: Int, cached: Boolean): String {
+        return "先做多源对齐：把当前页与所有可用图源的对应页配对；再交给本地视觉模型逐页比较：\n" +
+            "· 优先选广告、二维码、网站/汉化组水印更少，且更清晰的一版\n" +
+            "· 选中的干净页会与其它高度相似的干净版本按像素融合，再做锐化\n" +
+            "· 最长边不超过 1500 像素的页面还会用 Real-ESRGAN 分块超分（可在设置关闭）\n\n" +
+            "本章 $pages 页，本地模型较慢（每页约 1～5 分钟，候选源多时更久），请保持 App 在前台并建议插电。" +
+            (if (cached) "\n结果会写回离线缓存。" else "\n本章未离线缓存，结果会保存为净版记录，之后打开本章仍优先使用干净页面。") +
+            "\n\n如果所有源都在同一位置盖着同一条广告，被遮住的画面无法只靠这些源恢复。"
+    }
+
+    /** 缓存页「去广告」：选择已缓存漫画章节。 */
+    @JvmStatic
+    fun openAdCleanPicker(a: MainActivity, allBooks: List<OfflineLibrary.Book>) {
+        if (!LocalVision.available(a)) {
+            a.toast("本地视觉模型不可用")
+            return
+        }
+        val books = allBooks.filter { b ->
+            b.url.isNotEmpty() && b.name.isNotEmpty() && b.name != "未知书籍" && b.chapters.isNotEmpty()
+        }
+        if (books.isEmpty()) {
+            a.toast("没有可处理的已缓存漫画")
+            return
+        }
+        val labels = Array(books.size) { i ->
+            books[i].name + "（${books[i].chapters.size} 话）"
+        }
+        AlertDialog.Builder(a)
+            .setTitle("去广告 · 选择已缓存漫画")
+            .setItems(labels) { _, which -> showAdCleanChapters(a, books[which]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showAdCleanChapters(a: MainActivity, book: OfflineLibrary.Book) {
+        val chapters = book.chapters
+        if (chapters.isEmpty()) {
+            a.toast("这本书没有可用的缓存章节")
+            return
+        }
+        val labels = Array(chapters.size) { i ->
+            val ch = chapters[i]
+            ch.name + "（${ch.count} 页）"
+        }
+        AlertDialog.Builder(a)
+            .setTitle(book.name + " · 选择章节（去广告）")
+            .setItems(labels) { _, which -> confirmAdCleanChapter(a, book, chapters[which]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmAdCleanChapter(a: MainActivity, book: OfflineLibrary.Book, chapter: OfflineLibrary.Chapter) {
+        AlertDialog.Builder(a)
+            .setTitle("去广告 · " + chapter.name)
+            .setMessage(adConfirmText(chapter.count, true))
+            .setPositiveButton("开始") { _, _ -> startAdCleanChapter(a, book, chapter) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 阅读器当前章节「去广告」确认。 */
+    @JvmStatic
+    fun confirmAdCleanCurrent(a: MainActivity) {
+        if (!LocalVision.available(a)) {
+            a.toast("本地视觉模型不可用")
+            return
+        }
+        val book = a.currentBook
+        if (book == null) { a.toast("还没有打开书"); return }
+        val idx = a.currentChIdx
+        val chs = a.currentChapters
+        if (idx < 0 || idx >= chs.length()) { a.toast("请先打开一章"); return }
+        val ch = chs.optJSONObject(idx) ?: return
+        val pages = a.currentImages.length()
+        if (pages == 0) { a.toast("本章没有图片"); return }
+        val cached = try {
+            DownloadLogic.isChapterDone(a, book.optString("url", ""), ch.optString("url", ""))
+        } catch (e: Exception) { false }
+        AlertDialog.Builder(a)
+            .setTitle("去广告 · 本地模型")
+            .setMessage(adConfirmText(pages, cached))
+            .setPositiveButton("开始") { _, _ -> startAdCleanCurrent(a) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startAdCleanCurrent(a: MainActivity) {
+        val book = a.currentBook ?: return
+        val idx = a.currentChIdx
+        val chs = a.currentChapters
+        if (idx < 0 || idx >= chs.length()) return
+        val ch = chs.optJSONObject(idx) ?: return
+        val bookUrl = book.optString("url", "")
+        val chUrl = ch.optString("url", "")
+        val chName = ch.optString("name", "第${idx + 1}话")
+        val oldName = a.currentChName
+        val oldImages = JSONArray(a.currentImages.toString())
+        val oldRefs = a.cleanImageRefs?.let { JSONObject(it.toString()) }
+        val cached = try { DownloadLogic.isChapterDone(a, bookUrl, chUrl) } catch (e: Exception) { false }
+        if (!LocalVision.available(a)) { a.toast("本地视觉模型不可用"); return }
+        if (!busy.compareAndSet(false, true)) {
+            a.toast("正在多源对齐或模型复核，请稍候")
+            return
+        }
+        val indicator = UiKit.indicator(a, "去广告：准备中…")
+        val label = ((indicator as? LinearLayout)?.getChildAt(1)) as? android.widget.TextView
+        a.showPage(indicator)
+        val progress: (String) -> Unit = { msg ->
+            a.ui.post { if (a.stack?.getChildAt(0) === indicator) label?.text = msg }
+        }
+        Thread {
+            var r: CleanResult? = null
+            var err: Exception? = null
+            var saved = false
+            try {
+                r = compute(
+                    a, HIGH, bookUrl, chUrl, chName, true, progress,
+                    forceCached = true, curImages = JSONArray(oldImages.toString()), adMode = true
+                )
+                if (r != null && r.modelReviewed) {
+                    saved = CleanStore.saveModelReviewed(
+                        a, bookUrl, Store.bookHash(chUrl), r.images, r.refs,
+                        r.summary, JSONArray(), r.modelSummary
+                    )
+                    if (saved && cached) cleanupSynthIfSafe(a, bookUrl, chUrl, r.images)
+                }
+            } catch (e: Exception) {
+                err = e
+                Log.w(TAG, "ad clean current failed", e)
+            }
+            a.ui.post {
+                busy.set(false)
+                val active = a.stack?.getChildAt(0) === indicator
+                if (!active) {
+                    if (saved) a.toast("去广告完成：$chName")
+                    return@post
+                }
+                val rr = r
+                if (rr != null && saved) {
+                    a.cleanImageRefs = rr.refs
+                    a.showReader(chName + "（去广告）", rr.images)
+                    a.toast(if (rr.modelSummary.isNotEmpty()) rr.modelSummary else rr.summary)
+                } else {
+                    a.cleanImageRefs = oldRefs
+                    a.showReader(oldName, oldImages)
+                    val msg = when {
+                        err != null -> "去广告失败：" + (err.message ?: "网络错误")
+                        rr != null -> rr.summary
+                        else -> "没有找到同章其它可用图源"
+                    }
+                    a.toast(msg)
+                }
+            }
+        }.start()
+    }
+
+    private fun startAdCleanChapter(a: MainActivity, book: OfflineLibrary.Book, chapter: OfflineLibrary.Chapter) {
+        if (!LocalVision.available(a)) { a.toast("本地视觉模型不可用"); return }
+        val p = prepareCached(a, book, chapter) ?: return
+        val curImages = JSONArray(a.currentImages.toString())
+        if (!busy.compareAndSet(false, true)) {
+            a.toast("正在多源对齐或模型复核，请稍候")
+            return
+        }
+        val indicator = UiKit.indicator(a, "去广告：准备中…")
+        val label = ((indicator as? LinearLayout)?.getChildAt(1)) as? android.widget.TextView
+        a.showPage(indicator)
+        val progress: (String) -> Unit = { msg ->
+            a.ui.post { if (a.stack?.getChildAt(0) === indicator) label?.text = msg }
+        }
+        Thread {
+            var r: CleanResult? = null
+            var err: Exception? = null
+            var saved = false
+            try {
+                r = compute(
+                    a, HIGH, p.bookUrl, p.chUrl, p.chName, true, progress,
+                    forceCached = true, curImages = curImages, adMode = true
+                )
+                if (r != null && r.modelReviewed) {
+                    saved = CleanStore.saveModelReviewed(
+                        a, p.bookUrl, p.key, r.images, r.refs,
+                        r.summary, JSONArray(), r.modelSummary
+                    )
+                    if (saved) cleanupSynthIfSafe(a, p.bookUrl, p.chUrl, r.images)
+                }
+            } catch (e: Exception) {
+                err = e
+                Log.w(TAG, "ad clean chapter failed", e)
+            }
+            a.ui.post {
+                busy.set(false)
+                val active = a.stack?.getChildAt(0) === indicator
+                if (!active) {
+                    if (saved) a.toast("去广告完成：$chapter.name")
+                    return@post
+                }
+                val rr = r
+                if (rr != null && saved) {
+                    a.cleanImageRefs = rr.refs
+                    a.showReader(p.chName + "（去广告）", rr.images)
+                    a.toast(if (rr.modelSummary.isNotEmpty()) rr.modelSummary else rr.summary)
+                } else {
+                    a.showDownloads()
+                    val msg = when {
+                        err != null -> "去广告失败：" + (err.message ?: "网络错误")
+                        rr != null -> rr.summary
+                        else -> "没有找到同章其它可用图源"
+                    }
+                    a.toast(msg)
+                }
+            }
+        }.start()
+    }
+
+    private fun cleanupSynthIfSafe(a: MainActivity, bookUrl: String, chUrl: String, images: JSONArray) {
+        for (i in 0 until images.length()) {
+            if (images.optString(i, "").contains("/clean-pages/")) return
+        }
+        PageFusion.deleteSynth(a, Store.bookHash(bookUrl), Store.bookHash(chUrl))
+    }
+
     private fun start(
         a: MainActivity,
         level: Int,
@@ -982,16 +1210,17 @@ object MultiSourceClean {
         useModel: Boolean,
         progress: ((String) -> Unit)?,
         forceCached: Boolean,
-        curImages: JSONArray = a.currentImages
+        curImages: JSONArray = a.currentImages,
+        adMode: Boolean = false
     ): CleanResult? {
         val cached = forceCached || try { DownloadLogic.isChapterDone(a, bookUrl, chUrl) } catch (e: Exception) { false }
-        val lv = if (cached) level else LOW
+        val lv = if (adMode) HIGH else if (cached) level else LOW
         val feature = when (lv) {
             LOW -> FEATURE_LOW
             MEDIUM -> FEATURE_MEDIUM
             else -> FEATURE_HIGH
         }
-        val maxAlt = when (lv) {
+        val maxAlt = if (adMode) orderedSourceNames(a).size.coerceAtLeast(1) else when (lv) {
             LOW -> MAX_ALT_LOW
             MEDIUM -> MAX_ALT_MEDIUM
             else -> MAX_ALT_HIGH
@@ -1052,6 +1281,35 @@ object MultiSourceClean {
                     return null
                 }
             }
+            if (adMode) {
+                // 广告/水印可能让 8x8 签名匹配失败；页数相同且已有匹配大多在对角线上时，
+                // 把没匹配上的页按页序配对，交给本地模型逐页判断。
+                var fallbackAdded = 0
+                for (pi in maps.indices) {
+                    val map = maps[pi]
+                    val altPart = parts[pi + 1]
+                    if (cur.urls.size != altPart.urls.size) continue
+                    var matched = 0
+                    var diagonal = 0
+                    for (i in map.indices) {
+                        if (map[i] >= 0) {
+                            matched++
+                            if (map[i] == i) diagonal++
+                        }
+                    }
+                    if (matched > 0 && diagonal * 2 < matched) continue
+                    for (i in map.indices) {
+                        if (map[i] >= 0) continue
+                        val cs = curSig.getOrNull(i) ?: continue
+                        val alts = sigs[pi + 1].getOrNull(i) ?: continue
+                        if (aspectOk(cs, alts)) {
+                            map[i] = i
+                            fallbackAdded++
+                        }
+                    }
+                }
+                log(a, "ad fallback page-index matches=$fallbackAdded")
+            }
             val t3 = System.currentTimeMillis()
             progress?.invoke("正在逐页筛选（${alignCores} 线程）…")
             val pageIndices = curSig.indices.filter { curSig[it] != null }
@@ -1106,14 +1364,14 @@ object MultiSourceClean {
         } finally {
             alignPool.shutdownNow()
         }
-        if (ambiguous.isEmpty() && samplePage >= 0 && sampleAlt != null) {
+        if (!adMode && ambiguous.isEmpty() && samplePage >= 0 && sampleAlt != null) {
             // 多源一致性已经足够时，至少抽查一页让本地模型实际参与，而不是只在设置里能测。
             ambiguous[samplePage] = sampleAlt
             log(a, "no ambiguous pages; sample candidate page=$samplePage")
         }
         var modelReviewed = 0
         var modelSwitched = 0
-        if (useModel && ambiguous.isNotEmpty()) {
+        if (!adMode && useModel && ambiguous.isNotEmpty()) {
             if (!LocalVision.available(a)) {
                 log(a, "model unavailable; skip ${ambiguous.size} ambiguous pages")
             } else {
@@ -1153,19 +1411,47 @@ object MultiSourceClean {
                 log(a, "model review=$modelReviewed switched=$modelSwitched ambiguous=${ambiguous.size}")
             }
         }
+        var adReviewed = 0
+        var adSwitched = 0
+        var adCandidates = 0
+        var adModelDone = false
+        var adModelMsg = ""
+        val synthOut = HashMap<Int, String>()
+        if (adMode) {
+            if (!LocalVision.available(a)) {
+                log(a, "ad clean: local vision unavailable")
+            } else {
+                progress?.invoke("正在本地模型逐页去广告…")
+                val stat = reviewAdPages(
+                    a, progress, curSig, sigs, maps, chosen,
+                    Store.bookHash(bookUrl), Store.bookHash(chUrl), synthOut
+                )
+                adReviewed = stat[0]
+                adSwitched = stat[1]
+                adCandidates = stat[2]
+                adModelDone = stat[2] > 0
+                adModelMsg = (if (adReviewed > 0) "去广告：比较 $adReviewed 页/改选 $adSwitched 页" else "去广告：未比较（候选 $adCandidates 页）")
+                if (stat.size > 3 && stat[3] > 0) adModelMsg += "；合成 ${stat[3]} 页"
+                log(a, "ad clean reviewed=$adReviewed switched=$adSwitched candidates=$adCandidates synth=${if (stat.size > 3) stat[3] else 0}")
+            }
+            replaced = chosen.count { it != 0 }
+            ambiguous.clear()
+        }
         val review = JSONArray()
-        for ((page, alt) in ambiguous) {
-            val aSig = curSig.getOrNull(page) ?: continue
-            if (aSig.url == alt.url) continue
-            val o = JSONObject()
-            try {
-                o.put("page", page)
-                o.put("aUrl", aSig.url)
-                o.put("aRef", aSig.ref)
-                o.put("bUrl", alt.url)
-                o.put("bRef", alt.ref)
-                review.put(o)
-            } catch (e: Exception) { }
+        if (!adMode) {
+            for ((page, alt) in ambiguous) {
+                val aSig = curSig.getOrNull(page) ?: continue
+                if (aSig.url == alt.url) continue
+                val o = JSONObject()
+                try {
+                    o.put("page", page)
+                    o.put("aUrl", aSig.url)
+                    o.put("aRef", aSig.ref)
+                    o.put("bUrl", alt.url)
+                    o.put("bRef", alt.ref)
+                    review.put(o)
+                } catch (e: Exception) { }
+            }
         }
         val images = JSONArray()
         val refs = JSONObject()
@@ -1192,20 +1478,37 @@ object MultiSourceClean {
                 }
             }
         }
+        if (adMode && synthOut.isNotEmpty()) {
+            for ((pg, u) in synthOut) {
+                if (pg >= 0 && pg < images.length()) images.put(pg, u)
+            }
+        }
         val sb = StringBuilder()
         sb.append("多源净版：").append(parts.size).append("源，替换 ").append(replaced).append("/").append(chosen.size).append(" 页")
-        if (useModel && ambiguous.isNotEmpty()) {
+        if (!adMode && useModel && ambiguous.isNotEmpty()) {
             if (modelReviewed > 0) {
                 sb.append(" · 模型复核 ").append(modelReviewed).append(" 页/改选 ").append(modelSwitched)
             } else {
                 sb.append(" · 本地模型未复核")
             }
         }
+        if (adMode) {
+            if (adReviewed > 0) {
+                sb.append(" · ").append(adModelMsg)
+            } else if (adCandidates > 0) {
+                sb.append(" · ").append(adModelMsg)
+            } else {
+                sb.append(" · 没有可对比的备源页面")
+            }
+        }
         val dist = ArrayList<String>()
         for (pi in parts.indices) if (counts[pi] > 0) dist.add(parts[pi].source + " " + counts[pi])
         if (dist.size <= 3) sb.append(" · ").append(dist.joinToString(" / "))
         log(a, sb.toString())
-        return CleanResult(replaced > 0, images, refs, sb.toString(), review)
+        return CleanResult(
+            replaced > 0, images, refs, sb.toString(), review,
+            adModelDone, adModelMsg
+        )
     }
 
     /** 用本地视觉模型比较当前页 A 与备源页 B，返回 true 表示 B 更干净。 */
@@ -1216,6 +1519,140 @@ object MultiSourceClean {
         return Pair(1, c)
     }
 
+    /** 两张缩略特征是否只差压缩/缩放，可视作同一版本。 */
+    private fun sameAdPage(a: Sig, b: Sig): Boolean {
+        if (a.url == b.url) return true
+        if (!aspectOk(a, b)) return false
+        return diff(a, b) < 1.5
+    }
+
+    /** 按画面聚类（忽略只差分辨率/压缩的镜像源），每类取分辨率最高的一版。 */
+    private fun adCandidateReps(group: List<Sig>): ArrayList<Sig> {
+        val clusters = ArrayList<ArrayList<Sig>>()
+        for (s in group) {
+            var hit: ArrayList<Sig>? = null
+            for (c in clusters) {
+                if (sameAdPage(c[0], s)) { hit = c; break }
+            }
+            if (hit != null) hit.add(s) else clusters.add(arrayListOf(s))
+        }
+        val out = ArrayList<Sig>()
+        for (c in clusters) {
+            var best = c[0]
+            for (s in c) {
+                if (s.w.toLong() * s.h > best.w.toLong() * best.h) best = s
+            }
+            out.add(best)
+        }
+        return out
+    }
+
+    /**
+     * 去广告模式：每个有多个来源版本的页都交给本地模型。
+     * 模型先判断是否同页，再优先选广告/水印更少、其次更清晰的版本；全部来源参与。
+     * 返回 [比较过的页数, 改选页数, 有候选的页数]。
+     */
+    private fun reviewAdPages(
+        a: MainActivity,
+        progress: ((String) -> Unit)?,
+        curSig: Array<Sig?>,
+        sigs: Array<Array<Sig?>>,
+        maps: List<IntArray>,
+        chosen: IntArray,
+        bookHash: String,
+        pageKey: String,
+        synthOut: MutableMap<Int, String>
+    ): IntArray {
+        val groups = LinkedHashMap<Int, ArrayList<Sig>>()
+        for (i in curSig.indices) {
+            val c = curSig[i] ?: continue
+            val group = ArrayList<Sig>()
+            group.add(c)
+            for (pi in 1 until sigs.size) {
+                val j = maps[pi - 1].getOrNull(i) ?: -1
+                if (j >= 0) {
+                    val s = sigs[pi].getOrNull(j)
+                    if (s != null) group.add(s)
+                }
+            }
+            if (group.size >= 2) groups[i] = group
+        }
+        if (groups.isEmpty()) return intArrayOf(0, 0, 0)
+        val cores = LocalVision.configuredCores(a)
+        val (workers, perThreads) = reviewPlan(cores, groups.size)
+        log(a, "ad model plan cores=$cores workers=$workers threads=$perThreads pages=${groups.size}")
+        val pool = Executors.newFixedThreadPool(workers)
+        val futures = ArrayList<java.util.concurrent.Future<IntArray>>()
+        for ((page, group) in groups) {
+            futures.add(pool.submit(Callable<IntArray> {
+                val reps = adCandidateReps(group)
+                val currentSig = group.firstOrNull { it.src == 0 } ?: group[0]
+                var best = reps.firstOrNull { sameAdPage(it, currentSig) } ?: reps[0]
+                // 对齐/初筛后每页只让本地模型做一次最终选择：
+                // 当前版本 vs 分辨率最高的不同版本，避免整章被多次 3 分钟推理拖垮。
+                var challenger: Sig? = null
+                for (rep in reps) {
+                    if (rep === best || sameAdPage(rep, best)) continue
+                    val area = rep.w.toLong() * rep.h
+                    val curArea = challenger?.let { it.w.toLong() * it.h } ?: -1L
+                    if (area > curArea) challenger = rep
+                }
+                var calls = 0
+                val ch = challenger
+                if (ch != null) {
+                    calls++
+                    if (reviewCandidateWithModel(
+                            a, page, best.url, best.ref, ch.url, ch.ref, perThreads, VLM_AD_PROMPT
+                        )
+                    ) {
+                        best = ch
+                    }
+                }
+                log(a, "ad page=$page versions=${reps.size} best=${best.src} calls=$calls")
+                intArrayOf(page, best.src, calls)
+            }))
+        }
+        var reviewed = 0
+        var switched = 0
+        var done = 0
+        for (f in futures) {
+            try {
+                val r = f.get(120, TimeUnit.MINUTES)
+                val page = r[0]
+                val src = r[1]
+                val calls = r[2]
+                if (calls > 0) reviewed++
+                if (chosen[page] != src) {
+                    chosen[page] = src
+                    if (calls > 0) switched++
+                }
+            } catch (e: Exception) {
+                try { f.cancel(true) } catch (x: Exception) { }
+            }
+            done++
+            progress?.invoke("本地模型去广告 $done/${futures.size} 页…")
+        }
+        pool.shutdownNow()
+        var synthesized = 0
+        for ((page, group) in groups) {
+            val src = chosen[page]
+            val best = group.firstOrNull { it.src == src } ?: continue
+            val reps = adCandidateReps(group)
+            val others = ArrayList<Pair<String, String>>()
+            for (rep in reps) {
+                if (rep.src == best.src && rep.url == best.url) continue
+                others.add(Pair(rep.url, rep.ref))
+            }
+            progress?.invoke("正在合成干净页面 ${page + 1}…")
+            val out = PageFusion.synthesize(a, bookHash, pageKey, page, best.url, best.ref, others)
+            if (out != null) {
+                synthOut[page] = out
+                synthesized++
+            }
+        }
+        return intArrayOf(reviewed, switched, groups.size, synthesized)
+    }
+
     private fun reviewCandidateWithModel(
         a: MainActivity,
         page: Int,
@@ -1223,7 +1660,8 @@ object MultiSourceClean {
         aRef: String,
         bUrl: String,
         bRef: String,
-        threads: Int
+        threads: Int,
+        prompt: String = VLM_COMPARE_PROMPT
     ): Boolean {
         var scaled1: Bitmap? = null
         var scaled2: Bitmap? = null
@@ -1255,7 +1693,7 @@ object MultiSourceClean {
             val f = File(dir, "cmp_" + System.currentTimeMillis() + "_" + Thread.currentThread().id + ".jpg")
             tmp = f
             FileOutputStream(f).use { os -> canvasBmp.compress(Bitmap.CompressFormat.JPEG, 88, os) }
-            val r = LocalVision.run(a, f, VLM_COMPARE_PROMPT, VLM_MAX_TOKENS, threads)
+            val r = LocalVision.run(a, f, prompt, VLM_MAX_TOKENS, threads)
             log(a, "vlm page=$page ok=${r.ok} sec=${r.seconds} out=" + r.text.replace("\n", " ").take(200))
             if (!r.ok) return false
             return modelPrefersAlt(r.text)
@@ -1275,10 +1713,11 @@ object MultiSourceClean {
         t = t.replace(Regex("(?is)<[^>]+>"), " ").trim()
         if (t.isEmpty()) return false
         // 模型常先复述“A/B版本”，最后才给出答案，所以取最后一个明确答案。
-        val explicit = Regex("(?i)(?:答案|answer|结果)\\s*(?:是|为|is|:|：)?\\s*(SAME|A|B)(?![A-Za-z])")
+        val explicit = Regex("(?i)(?:答案|answer|结果)\\s*(?:是|为|is|:|：)?\\s*(DIFF|SAME|A|B)(?![A-Za-z])")
             .findAll(t).lastOrNull()?.groupValues?.get(1)?.uppercase()
-        val answer = explicit ?: Regex("(?i)(?<![A-Za-z])(SAME|A|B)(?![A-Za-z])")
+        val answer = explicit ?: Regex("(?i)(?<![A-Za-z])(DIFF|SAME|A|B)(?![A-Za-z])")
             .findAll(t).lastOrNull()?.groupValues?.get(1)?.uppercase()
+        if (answer == "DIFF") return false
         if (answer == "B") return true
         if (answer == "A" || answer == "SAME") return false
         return Regex("右(?:边|图)?[^。\\n]{0,10}(?:更干净|更少|更好|优于)").containsMatchIn(t)
